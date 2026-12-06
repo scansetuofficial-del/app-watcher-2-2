@@ -1,0 +1,56 @@
+name: App Watcher 2
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"   # every 10 minutes (GitHub may run it a few minutes late)
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["watcher.py", "sites.json", ".github/workflows/watch.yml"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: app-watcher-2
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Cache browser
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-${{ runner.os }}-${{ hashFiles('requirements.txt') }}
+
+      - name: Install
+        run: |
+          pip install -r requirements.txt
+          python -m playwright install --with-deps chromium
+
+      - name: Check sites
+        env:
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          DEBUG: ${{ github.event_name != 'schedule' }}
+        run: python watcher.py
+
+      - name: Save what was seen
+        if: always()
+        run: |
+          git config user.name "app-watcher-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A seen.json heartbeat.txt debug 2>/dev/null || true
+          if git diff --cached --quiet; then echo "nothing new"; exit 0; fi
+          git commit -m "watcher: update seen apps"
+          for i in 1 2 3; do git pull --rebase -q && git push && break; sleep 5; done

@@ -1,0 +1,207 @@
+"""App Watcher 2 — opens each site in a real browser, finds the app cards,
+and sends a Telegram message for every app it has not seen before.
+
+First run on a site only records what is there (no flood of alerts) and
+sends one summary message instead.
+"""
+import json
+import os
+import re
+import sys
+import time
+from datetime import datetime, timezone, timedelta
+from pathlib import Path
+from urllib.parse import urljoin, urlparse
+
+import requests
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).parent
+SEEN_FILE = ROOT / "seen.json"
+DEBUG_DIR = ROOT / "debug"
+SITES = json.loads((ROOT / "sites.json").read_text())
+TG_TOKEN = os.environ.get("TG_TOKEN", "").strip()
+TG_CHAT_ID = os.environ.get("TG_CHAT_ID", "").strip()
+DEBUG = os.environ.get("DEBUG", "false").lower() == "true"
+IST = timezone(timedelta(hours=5, minutes=30))
+
+# Runs inside the page. Finds every "Play"/"Play Now"/"Download" button, climbs
+# up to the card that also holds an image, and reads the app name + icon.
+EXTRACT_JS = r"""
+() => {
+  const btnRe = /^[^a-z0-9]*(play( now)?|download( now)?|install( now)?|get( app)?)\s*$/i;
+  const junkRe = /^[^a-z0-9]*(new|hot|play( now)?|download( now)?|install( now)?|get( app)?|top|free)\s*$/i;
+  const txt = e => (e.innerText || e.textContent || '').trim();
+  const buttons = [...document.querySelectorAll('a,button,[role=button],div,span')]
+    .filter(e => btnRe.test(txt(e)) && e.querySelectorAll('*').length <= 6);
+  // keep innermost matches only
+  const inner = buttons.filter(b => !buttons.some(o => o !== b && b.contains(o)));
+  const out = [];
+  for (const b of inner) {
+    let card = b.parentElement, d = 0;
+    while (card && d < 8 && !card.querySelector('img')) { card = card.parentElement; d++; }
+    if (!card) continue;
+    const imgs = [...card.querySelectorAll('img')];
+    const img = imgs.find(i => (i.naturalWidth || i.width) >= 40) || imgs[0];
+    const lines = txt(card).split('\n').map(s => s.trim()).filter(s => s && !junkRe.test(s));
+    const link = (b.closest('a') || card.querySelector('a[href]') || (card.closest('a')));
+    const src = img ? (img.currentSrc || img.src || img.getAttribute('data-src') || '') : '';
+    out.push({
+      text: lines.join(' ').slice(0, 80),
+      alt: img ? (img.alt || img.title || '').trim() : '',
+      src,
+      href: link ? link.href : '',
+      onclick: (b.getAttribute('onclick') || '').slice(0, 300),
+    });
+  }
+  return out;
+}
+"""
+
+
+def log(*a):
+    print(*a, flush=True)
+
+
+def tg(method, **data):
+    if not TG_TOKEN or not TG_CHAT_ID:
+        log("!! TG_TOKEN / TG_CHAT_ID missing — not sending:", data.get("text") or data.get("caption"))
+        return False
+    try:
+        r = requests.post(f"https://api.telegram.org/bot{TG_TOKEN}/{method}",
+                          data={"chat_id": TG_CHAT_ID, **data}, timeout=30)
+        if not r.ok:
+            log("telegram error", r.status_code, r.text[:300])
+        return r.ok
+    except Exception as e:  # noqa
+        log("telegram exception", e)
+        return False
+
+
+def send_text(text):
+    return tg("sendMessage", text=text, disable_web_page_preview="true")
+
+
+def send_app(app, site):
+    caption = (f"🆕 Naya app add hua!\n\n"
+               f"📱 {app['name']}\n"
+               f"🌐 Site: {site['name']} ({site['url']})")
+    if app.get("href") and not app["href"].startswith(site["url"]):
+        caption += f"\n🔗 {app['href']}"
+    caption += f"\n🕒 {datetime.now(IST):%d %b %Y, %I:%M %p} IST"
+    if app.get("icon", "").startswith("http") and tg("sendPhoto", photo=app["icon"], caption=caption):
+        return
+    send_text(caption)
+
+
+def name_from_url(u):
+    """diwaavt.com -> DiwaAvt-ish fallback; /img/spin-dost.png -> spin dost"""
+    if not u:
+        return ""
+    p = urlparse(u)
+    stem = Path(p.path).stem
+    stem = re.sub(r"[-_]+", " ", stem)
+    stem = re.sub(r"\b[0-9a-f]{8,}\b", "", stem).strip()
+    return stem
+
+
+def clean(raw, site_url):
+    apps, keys = [], set()
+    site_host = urlparse(site_url).netloc.replace("www.", "")
+    for r in raw:
+        href = r.get("href") or ""
+        host = urlparse(href).netloc.replace("www.", "") if href else ""
+        if href.startswith("javascript"):
+            host, href = "", ""
+        ext_host = host if host and host != site_host else ""
+        name = r["text"] or r["alt"] or ext_host or name_from_url(r["src"])
+        name = re.sub(r"\s+", " ", name).strip()
+        if not name:
+            continue
+        key = name.lower()
+        if key in keys:
+            continue
+        keys.add(key)
+        apps.append({"key": key, "name": name, "icon": urljoin(site_url, r["src"]) if r["src"] else "",
+                     "href": href})
+    return apps
+
+
+def scrape(page, site):
+    page.goto(site["url"], wait_until="domcontentloaded", timeout=60000)
+    try:
+        page.wait_for_load_state("networkidle", timeout=20000)
+    except Exception:
+        pass
+    # scroll slowly so lazy-loaded cards appear
+    for _ in range(15):
+        page.mouse.wheel(0, 1200)
+        time.sleep(0.6)
+    page.evaluate("window.scrollTo(0, 0)")
+    time.sleep(1.5)
+    raw = page.evaluate(EXTRACT_JS)
+    apps = clean(raw, site["url"])
+    if DEBUG:
+        DEBUG_DIR.mkdir(exist_ok=True)
+        page.screenshot(path=str(DEBUG_DIR / f"{site['id']}.png"), full_page=True)
+        (DEBUG_DIR / f"{site['id']}.json").write_text(
+            json.dumps({"final_url": page.url, "title": page.title(), "raw": raw, "apps": apps},
+                       ensure_ascii=False, indent=1))
+        (DEBUG_DIR / f"{site['id']}.txt").write_text(page.inner_text("body")[:20000])
+    return apps
+
+
+def main():
+    seen = json.loads(SEEN_FILE.read_text()) if SEEN_FILE.exists() else {}
+    now = datetime.now(IST).isoformat(timespec="seconds")
+    summary = []
+    with sync_playwright() as p:
+        browser = p.chromium.launch(args=["--disable-blink-features=AutomationControlled"])
+        ctx = browser.new_context(
+            viewport={"width": 1366, "height": 900}, locale="en-IN", timezone_id="Asia/Kolkata",
+            user_agent=("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                        "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"))
+        for site in SITES:
+            state = seen.setdefault(site["id"], {"apps": {}, "broken": False})
+            page = ctx.new_page()
+            try:
+                apps = scrape(page, site)
+            except Exception as e:
+                log(f"[{site['id']}] error: {e}")
+                apps = []
+            finally:
+                page.close()
+            log(f"[{site['id']}] found {len(apps)} apps: {[a['name'] for a in apps]}")
+
+            if not apps:
+                if not state.get("broken"):
+                    send_text(f"⚠️ App Watcher: {site['name']} ({site['url']}) par koi app nahi mila. "
+                              f"Site down ho sakti hai ya layout badla hai. Theek hone par apne aap chalega.")
+                    state["broken"] = True
+                continue
+            if state.get("broken"):
+                state["broken"] = False
+
+            first_run = not state["apps"]
+            new = [a for a in apps if a["key"] not in state["apps"]]
+            for a in new:
+                state["apps"][a["key"]] = {"name": a["name"], "icon": a["icon"], "href": a["href"],
+                                           "first_seen": now}
+            if first_run:
+                summary.append(f"• {site['name']}: {len(apps)} apps — " + ", ".join(a["name"] for a in apps))
+            else:
+                for a in new:
+                    log(f"[{site['id']}] NEW: {a['name']}")
+                    send_app(a, site)
+        browser.close()
+
+    if summary:
+        send_text("✅ App Watcher chalu ho gaya!\nHar 10 min check hoga. Abhi ye apps dikh rahe hain "
+                  "(inpe alert nahi aayega, sirf naye par aayega):\n\n" + "\n".join(summary))
+    SEEN_FILE.write_text(json.dumps(seen, ensure_ascii=False, indent=1, sort_keys=True))
+    # one small commit per day keeps GitHub from pausing the schedule (60-day rule)
+    (ROOT / "heartbeat.txt").write_text(f"{datetime.now(IST):%Y-%m-%d}\n")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
