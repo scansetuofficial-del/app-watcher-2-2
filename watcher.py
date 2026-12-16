@@ -30,20 +30,25 @@ IST = timezone(timedelta(hours=5, minutes=30))
 EXTRACT_JS = r"""
 () => {
   const btnRe = /^[^a-z0-9]*(play( now)?|download( now)?|install( now)?|get( app)?)\s*$/i;
-  const junkRe = /^[^a-z0-9]*(new|hot|play( now)?|download( now)?|install( now)?|get( app)?|top|free)\s*$/i;
+  // countdown shown on cards that are not launched yet: "18:29:40", "1d 18:29:40", "02 : 10 : 05"
+  const timerRe = /^(\d{1,3}(d|days?|din)?)?\d{1,3}:\d{2}:\d{2}$/i;
+  const junkRe = /^[^a-z0-9]*(new|hot|play( now)?|download( now)?|install( now)?|get( app)?|top|free|coming soon|launching soon)\s*$/i;
   const txt = e => (e.innerText || e.textContent || '').trim();
-  const buttons = [...document.querySelectorAll('a,button,[role=button],div,span')]
-    .filter(e => btnRe.test(txt(e)) && e.querySelectorAll('*').length <= 6);
-  // keep innermost matches only
-  const inner = buttons.filter(b => !buttons.some(o => o !== b && b.contains(o)));
+  const flat = s => s.replace(/\s+/g, '');
+  const isTimer = s => timerRe.test(flat(s));
+  const els = [...document.querySelectorAll('a,button,[role=button],div,span,p,time')];
+  const buttons = els.filter(e => btnRe.test(txt(e)) && e.querySelectorAll('*').length <= 6);
+  const timers = els.filter(e => isTimer(txt(e)) && e.querySelectorAll('*').length <= 20);
+  const innermost = list => list.filter(b => !list.some(o => o !== b && b.contains(o)));
   const out = [];
-  for (const b of inner) {
+  const read = (b, status) => {
     let card = b.parentElement, d = 0;
     while (card && d < 8 && !card.querySelector('img')) { card = card.parentElement; d++; }
-    if (!card) continue;
+    if (!card) return;
     const imgs = [...card.querySelectorAll('img')];
     const img = imgs.find(i => (i.naturalWidth || i.width) >= 40) || imgs[0];
-    const lines = txt(card).split('\n').map(s => s.trim()).filter(s => s && !junkRe.test(s));
+    const lines = txt(card).split('\n').map(s => s.trim())
+      .filter(s => s && !junkRe.test(s) && !isTimer(s) && !/^[\d:\s]+$/.test(s));
     const link = (b.closest('a') || card.querySelector('a[href]') || (card.closest('a')));
     const src = img ? (img.currentSrc || img.src || img.getAttribute('data-src') || '') : '';
     out.push({
@@ -52,8 +57,12 @@ EXTRACT_JS = r"""
       src,
       href: link ? link.href : '',
       onclick: (b.getAttribute('onclick') || '').slice(0, 300),
+      status,
+      timer: status === 'upcoming' ? flat(txt(b)) : '',
     });
-  }
+  };
+  for (const b of innermost(buttons)) read(b, 'live');
+  for (const t of innermost(timers)) read(t, 'upcoming');
   return out;
 }
 """
@@ -94,6 +103,39 @@ def send_app(app, site):
     send_text(caption)
 
 
+def launch_eta(timer):
+    """'18:29:40' or '1d18:29:40' -> datetime in IST when it should go live"""
+    m = re.match(r"(?:(\d+)\D+)?(\d+):(\d{2}):(\d{2})$", timer or "")
+    if not m:
+        return None
+    d, h, mi, se = (int(x) if x else 0 for x in m.groups())
+    return datetime.now(IST) + timedelta(days=d, hours=h, minutes=mi, seconds=se)
+
+
+def send_upcoming(app, site):
+    caption = (f"🔜 Naya app aane wala hai!\n\n"
+               f"📱 {app['name']}\n"
+               f"🌐 Site: {site['name']} ({site['url']})\n"
+               f"⏳ Launch mein baaki: {app.get('timer') or '?'}")
+    eta = launch_eta(app.get("timer"))
+    if eta:
+        caption += f"\n🚀 Andaazan launch: {eta:%d %b, %I:%M %p} IST"
+    caption += f"\n🕒 {datetime.now(IST):%d %b %Y, %I:%M %p} IST"
+    if app.get("icon", "").startswith("http") and tg("sendPhoto", photo=app["icon"], caption=caption):
+        return
+    send_text(caption)
+
+
+def send_launched(app, site):
+    caption = (f"✅ App ab LIVE ho gaya!\n\n"
+               f"📱 {app['name']}\n"
+               f"🌐 Site: {site['name']} ({site['url']})\n"
+               f"🕒 {datetime.now(IST):%d %b %Y, %I:%M %p} IST")
+    if app.get("icon", "").startswith("http") and tg("sendPhoto", photo=app["icon"], caption=caption):
+        return
+    send_text(caption)
+
+
 def name_from_url(u):
     """diwaavt.com -> DiwaAvt-ish fallback; /img/spin-dost.png -> spin dost"""
     if not u:
@@ -119,11 +161,16 @@ def clean(raw, site_url):
         if not name:
             continue
         key = name.lower()
+        status = r.get("status", "live")
         if key in keys:
+            if status == "live":  # same card seen as both -> it is live
+                for a in apps:
+                    if a["key"] == key:
+                        a["status"], a["timer"] = "live", ""
             continue
         keys.add(key)
         apps.append({"key": key, "name": name, "icon": urljoin(site_url, r["src"]) if r["src"] else "",
-                     "href": href})
+                     "href": href, "status": status, "timer": r.get("timer", "")})
     return apps
 
 
@@ -184,15 +231,26 @@ def main():
 
             first_run = not state["apps"]
             new = [a for a in apps if a["key"] not in state["apps"]]
+            # was "upcoming" before, now has Play Now -> launched
+            went_live = [a for a in apps if a["key"] in state["apps"] and a["status"] == "live"
+                         and state["apps"][a["key"]].get("status") == "upcoming"]
             for a in new:
                 state["apps"][a["key"]] = {"name": a["name"], "icon": a["icon"], "href": a["href"],
-                                           "first_seen": now}
+                                           "first_seen": now, "status": a["status"]}
+            for a in went_live:
+                state["apps"][a["key"]].update(status="live", launched=now)
             if first_run:
                 summary.append(f"• {site['name']}: {len(apps)} apps — " + ", ".join(a["name"] for a in apps))
             else:
                 for a in new:
-                    log(f"[{site['id']}] NEW: {a['name']}")
-                    send_app(a, site)
+                    log(f"[{site['id']}] NEW ({a['status']}): {a['name']} {a['timer']}")
+                    if a["status"] == "upcoming":
+                        send_upcoming(a, site)
+                    else:
+                        send_app(a, site)
+                for a in went_live:
+                    log(f"[{site['id']}] LAUNCHED: {a['name']}")
+                    send_launched(a, site)
         browser.close()
 
     if summary:
