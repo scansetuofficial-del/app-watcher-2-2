@@ -91,16 +91,14 @@ def send_text(text):
     return tg("sendMessage", text=text, disable_web_page_preview="true")
 
 
-def send_app(app, site):
+def cap_new(app, site):
     caption = (f"🆕 Naya app add hua!\n\n"
                f"📱 {app['name']}\n"
                f"🌐 Site: {site['name']} ({site['url']})")
     if app.get("href") and not app["href"].startswith(site["url"]):
         caption += f"\n🔗 {app['href']}"
     caption += f"\n🕒 {datetime.now(IST):%d %b %Y, %I:%M %p} IST"
-    if app.get("icon", "").startswith("http") and tg("sendPhoto", photo=app["icon"], caption=caption):
-        return
-    send_text(caption)
+    return caption
 
 
 def launch_eta(timer):
@@ -112,7 +110,7 @@ def launch_eta(timer):
     return datetime.now(IST) + timedelta(days=d, hours=h, minutes=mi, seconds=se)
 
 
-def send_upcoming(app, site):
+def cap_upcoming(app, site):
     caption = (f"🔜 Naya app aane wala hai!\n\n"
                f"📱 {app['name']}\n"
                f"🌐 Site: {site['name']} ({site['url']})\n"
@@ -121,19 +119,113 @@ def send_upcoming(app, site):
     if eta:
         caption += f"\n🚀 Andaazan launch: {eta:%d %b, %I:%M %p} IST"
     caption += f"\n🕒 {datetime.now(IST):%d %b %Y, %I:%M %p} IST"
-    if app.get("icon", "").startswith("http") and tg("sendPhoto", photo=app["icon"], caption=caption):
-        return
-    send_text(caption)
+    return caption
 
 
-def send_launched(app, site):
+def cap_launched(app, site):
     caption = (f"✅ App ab LIVE ho gaya!\n\n"
                f"📱 {app['name']}\n"
                f"🌐 Site: {site['name']} ({site['url']})\n"
                f"🕒 {datetime.now(IST):%d %b %Y, %I:%M %p} IST")
-    if app.get("icon", "").startswith("http") and tg("sendPhoto", photo=app["icon"], caption=caption):
-        return
-    send_text(caption)
+    return caption
+
+
+# ---------- Confirm button + hourly reminders ----------
+REMIND_EVERY = timedelta(hours=1)
+
+
+def app_id(site, key):
+    import hashlib
+    return hashlib.md5(f"{site['id']}|{key}".encode()).hexdigest()[:10]
+
+
+def tg_json(method, **data):
+    """like tg() but returns the parsed result (or None)"""
+    if not TG_TOKEN:
+        return None
+    try:
+        r = requests.post(f"https://api.telegram.org/bot{TG_TOKEN}/{method}", data=data, timeout=30)
+        j = r.json()
+        if not j.get("ok"):
+            log("telegram", method, "error", r.status_code, r.text[:300])
+            return None
+        return j["result"]
+    except Exception as e:  # noqa
+        log("telegram exception", method, e)
+        return None
+
+
+def send_with_confirm(caption, icon, aid):
+    """sends the alert with a ✅ Confirm button, returns message_id"""
+    kb = json.dumps({"inline_keyboard": [[{"text": "✅ Confirm", "callback_data": f"ok:{aid}"}]]})
+    if not TG_TOKEN or not TG_CHAT_ID:
+        log("!! TG_TOKEN / TG_CHAT_ID missing — not sending:", caption)
+        return None
+    res = None
+    if icon.startswith("http"):
+        res = tg_json("sendPhoto", chat_id=TG_CHAT_ID, photo=icon, caption=caption, reply_markup=kb)
+    if not res:
+        res = tg_json("sendMessage", chat_id=TG_CHAT_ID, text=caption, reply_markup=kb,
+                      disable_web_page_preview="true")
+    return res["message_id"] if res else None
+
+
+def alert(seen, site, app, caption):
+    """send an alert and keep reminding every hour until Confirm is pressed"""
+    aid = app_id(site, app["key"])
+    pend = seen.setdefault("_pending", {})
+    old = pend.get(aid)
+    if old:  # a newer alert for the same app replaces the old one (e.g. upcoming -> live)
+        clear_buttons(old)
+    mid = send_with_confirm(caption, app.get("icon", ""), aid)
+    pend[aid] = {"caption": caption, "icon": app.get("icon", ""), "name": app["name"],
+                 "last_sent": datetime.now(IST).isoformat(timespec="seconds"),
+                 "reminders": 0, "msg_ids": [mid] if mid else []}
+
+
+def clear_buttons(entry, note=None):
+    for mid in entry.get("msg_ids", []):
+        tg_json("editMessageReplyMarkup", chat_id=TG_CHAT_ID, message_id=mid,
+                reply_markup=json.dumps({"inline_keyboard": []}))
+
+
+def check_confirms(seen):
+    """read button presses from Telegram since last run"""
+    pend = seen.setdefault("_pending", {})
+    offset = seen.get("_tg_offset", 0)
+    updates = tg_json("getUpdates", offset=offset, timeout=0) or []
+    for u in updates:
+        seen["_tg_offset"] = u["update_id"] + 1
+        cq = u.get("callback_query")
+        if not cq or not str(cq.get("data", "")).startswith("ok:"):
+            continue
+        chat = str(((cq.get("message") or {}).get("chat") or {}).get("id", ""))
+        if chat != TG_CHAT_ID:
+            continue
+        aid = cq["data"][3:]
+        entry = pend.pop(aid, None)
+        tg_json("answerCallbackQuery", callback_query_id=cq["id"], text="✅ Confirmed")
+        if entry:
+            clear_buttons(entry)
+            who = (cq.get("from") or {}).get("first_name", "")
+            send_text(f"✅ {entry['name']} confirm ho gaya{(' (' + who + ')') if who else ''}. "
+                      f"Ab iska reminder nahi aayega.")
+            log("confirmed:", entry["name"])
+
+
+def send_reminders(seen):
+    pend = seen.setdefault("_pending", {})
+    now = datetime.now(IST)
+    for aid, e in pend.items():
+        if now - datetime.fromisoformat(e["last_sent"]) < REMIND_EVERY - timedelta(minutes=5):
+            continue
+        e["reminders"] += 1
+        clear_buttons(e)  # only the newest message keeps the button
+        mid = send_with_confirm(f"⏰ Reminder #{e['reminders']} — abhi tak confirm nahi kiya!\n\n"
+                                + e["caption"], e["icon"], aid)
+        e["msg_ids"] = [mid] if mid else []
+        e["last_sent"] = now.isoformat(timespec="seconds")
+        log("reminder sent:", e["name"], e["reminders"])
 
 
 def name_from_url(u):
@@ -202,6 +294,7 @@ def main():
     seen = json.loads(SEEN_FILE.read_text()) if SEEN_FILE.exists() else {}
     now = datetime.now(IST).isoformat(timespec="seconds")
     summary = []
+    check_confirms(seen)
     with sync_playwright() as p:
         browser = p.chromium.launch(args=["--disable-blink-features=AutomationControlled"])
         ctx = browser.new_context(
@@ -245,14 +338,15 @@ def main():
                 for a in new:
                     log(f"[{site['id']}] NEW ({a['status']}): {a['name']} {a['timer']}")
                     if a["status"] == "upcoming":
-                        send_upcoming(a, site)
+                        alert(seen, site, a, cap_upcoming(a, site))
                     else:
-                        send_app(a, site)
+                        alert(seen, site, a, cap_new(a, site))
                 for a in went_live:
                     log(f"[{site['id']}] LAUNCHED: {a['name']}")
-                    send_launched(a, site)
+                    alert(seen, site, a, cap_launched(a, site))
         browser.close()
 
+    send_reminders(seen)
     if summary:
         send_text("✅ App Watcher chalu ho gaya!\nHar 10 min check hoga. Abhi ye apps dikh rahe hain "
                   "(inpe alert nahi aayega, sirf naye par aayega):\n\n" + "\n".join(summary))
