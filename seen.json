@@ -1,7 +1,25 @@
 {
- "_pending": {},
+ "_pending": {
+  "2d4e6f8960": {
+   "caption": "🔜 Naya app aane wala hai!\n\n📱 4d\n🌐 Site: DiwaBet (https://diwabet.cc/)\n⏳ Launch mein baaki: 4d21:05:25\n🚀 Andaazan launch: 25 Dec, 09:59 AM IST\n🕒 20 Dec 2026, 12:54 PM IST",
+   "icon": "https://dwadm.diwaweb.com/storage/images/diwamega-logo.png",
+   "last_sent": "2026-12-20T12:54:36+05:30",
+   "msg_ids": [
+    6
+   ],
+   "name": "4d",
+   "reminders": 0
+  }
+ },
  "diwabet": {
   "apps": {
+   "4d": {
+    "first_seen": "2026-12-20T12:54:16+05:30",
+    "href": "",
+    "icon": "https://dwadm.diwaweb.com/storage/images/diwamega-logo.png",
+    "name": "4d",
+    "status": "upcoming"
+   },
    "diwa avt": {
     "first_seen": "2026-12-06T20:54:01+05:30",
     "href": "",
