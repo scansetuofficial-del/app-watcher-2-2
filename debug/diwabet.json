@@ -190,6 +190,15 @@
    "onclick": "",
    "status": "live",
    "timer": ""
+  },
+  {
+   "text": "",
+   "alt": "",
+   "src": "https://dwadm.diwaweb.com/storage/images/diwamega-logo.png",
+   "href": "",
+   "onclick": "",
+   "status": "upcoming",
+   "timer": "4d16:45:16"
   }
  ],
  "apps": [
@@ -360,6 +369,14 @@
    "href": "",
    "status": "live",
    "timer": ""
+  },
+  {
+   "key": "diwamega",
+   "name": "diwamega",
+   "icon": "https://dwadm.diwaweb.com/storage/images/diwamega-logo.png",
+   "href": "",
+   "status": "upcoming",
+   "timer": "4d16:45:16"
   }
  ]
 }
