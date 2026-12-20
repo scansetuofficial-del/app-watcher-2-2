@@ -48,7 +48,7 @@ EXTRACT_JS = r"""
     const imgs = [...card.querySelectorAll('img')];
     const img = imgs.find(i => (i.naturalWidth || i.width) >= 40) || imgs[0];
     const lines = txt(card).split('\n').map(s => s.trim())
-      .filter(s => s && !junkRe.test(s) && !isTimer(s) && !/^[\d:\s]+$/.test(s));
+      .filter(s => s && !junkRe.test(s) && !isTimer(s) && !/^[\d:\s]+$/.test(s) && !/^\d{1,3}\s*(d|days?|din|h|hrs?|m|min|s|sec)$/i.test(s));
     const link = (b.closest('a') || card.querySelector('a[href]') || (card.closest('a')));
     const src = img ? (img.currentSrc || img.src || img.getAttribute('data-src') || '') : '';
     out.push({
@@ -193,7 +193,15 @@ def check_confirms(seen):
     """read button presses from Telegram since last run"""
     pend = seen.setdefault("_pending", {})
     offset = seen.get("_tg_offset", 0)
-    updates = tg_json("getUpdates", offset=offset, timeout=0) or []
+    hook = tg_json("getWebhookInfo") or {}
+    if hook.get("url"):
+        log("!! bot par webhook laga hai, getUpdates kaam nahi karega:", hook.get("url"))
+    if hook.get("allowed_updates"):
+        log("allowed_updates was:", hook.get("allowed_updates"))
+    updates = tg_json("getUpdates", offset=offset, timeout=0,
+                      allowed_updates=json.dumps(["message", "callback_query"])) or []
+    log(f"telegram updates: {len(updates)} -> " + ", ".join(
+        [k for u in updates for k in u if k != "update_id"]))
     for u in updates:
         seen["_tg_offset"] = u["update_id"] + 1
         cq = u.get("callback_query")
@@ -235,7 +243,8 @@ def name_from_url(u):
     p = urlparse(u)
     stem = Path(p.path).stem
     stem = re.sub(r"[-_]+", " ", stem)
-    stem = re.sub(r"\b[0-9a-f]{8,}\b", "", stem).strip()
+    stem = re.sub(r"\b[0-9a-f]{8,}\b", "", stem)
+    stem = re.sub(r"\b(logo|icon|\d+x\d+)\b", "", stem, flags=re.I).strip()
     return stem
 
 
@@ -250,6 +259,8 @@ def clean(raw, site_url):
         ext_host = host if host and host != site_host else ""
         name = r["text"] or r["alt"] or ext_host or name_from_url(r["src"])
         name = re.sub(r"\s+", " ", name).strip()
+        if re.fullmatch(r"[\d\s:dhms]*", name, re.I):  # only timer bits, e.g. "4d"
+            name = r["alt"] or name_from_url(r["src"]) or name
         if not name:
             continue
         key = name.lower()
