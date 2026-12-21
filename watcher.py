@@ -132,6 +132,7 @@ def cap_launched(app, site):
 
 # ---------- Confirm button + hourly reminders ----------
 REMIND_EVERY = timedelta(hours=1)
+MAX_REMINDERS = 3  # uske baad apne aap band, taaki spam na ho
 
 
 def app_id(site, key):
@@ -193,6 +194,8 @@ def check_confirms(seen):
     """read button presses from Telegram since last run"""
     pend = seen.setdefault("_pending", {})
     offset = seen.get("_tg_offset", 0)
+    me = tg_json("getMe") or {}
+    log("bot:", me.get("username"), me.get("id"))
     hook = tg_json("getWebhookInfo") or {}
     if hook.get("url"):
         log("!! bot par webhook laga hai, getUpdates kaam nahi karega:", hook.get("url"))
@@ -224,7 +227,12 @@ def check_confirms(seen):
 def send_reminders(seen):
     pend = seen.setdefault("_pending", {})
     now = datetime.now(IST)
-    for aid, e in pend.items():
+    for aid, e in list(pend.items()):
+        if e["reminders"] >= MAX_REMINDERS:
+            clear_buttons(e)
+            pend.pop(aid)
+            log("reminders band (limit):", e["name"])
+            continue
         if now - datetime.fromisoformat(e["last_sent"]) < REMIND_EVERY - timedelta(minutes=5):
             continue
         e["reminders"] += 1
