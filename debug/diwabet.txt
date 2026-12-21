@@ -22,11 +22,11 @@ Every win proves our strength and keeps us at the top.
 
 4d
 
-16
+00
+:
+50
 :
 45
-:
-13
 
 🎮 Play Now
 
@@ -283,15 +283,15 @@ Get Ready to Play & Win
 
 DAYS
 
-16
+00
 
 HOURS
 
-45
+50
 
 MINUTES
 
-13
+45
 
 SECONDS
 
