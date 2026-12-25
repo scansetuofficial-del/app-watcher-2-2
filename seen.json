@@ -1,5 +1,14 @@
 {
- "_pending": {},
+ "_pending": {
+  "3125514f7a": {
+   "caption": "🆕 Naya app add hua!\n\n📱 Diwa Mega\n🌐 Site: DiwaBet (https://diwabet.cc/)\n🕒 25 Dec 2026, 10:26 AM IST",
+   "icon": "https://dwadm.diwaweb.com/storage/images/diwamega-logo.png",
+   "last_sent": "2026-12-25T10:26:13+05:30",
+   "msg_ids": [],
+   "name": "Diwa Mega",
+   "reminders": 0
+  }
+ },
  "diwabet": {
   "apps": {
    "diwa avt": {
@@ -37,6 +46,13 @@
     "href": "",
     "icon": "https://dwadm.diwaweb.com/storage/images/1e78182aa3997f100509477452ef7d8e.png",
     "name": "Diwa Lucky"
+   },
+   "diwa mega": {
+    "first_seen": "2026-12-25T10:25:57+05:30",
+    "href": "",
+    "icon": "https://dwadm.diwaweb.com/storage/images/diwamega-logo.png",
+    "name": "Diwa Mega",
+    "status": "live"
    },
    "diwa ok": {
     "first_seen": "2026-12-06T20:54:01+05:30",
